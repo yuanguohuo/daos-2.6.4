@@ -1,0 +1,17 @@
+clang
+%c -std=c11
+-isysroot
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+-I/Users/yuanguo/linux-emulator/usr/include
+-I/Users/yuanguo/linux-emulator/usr/local/argobots-1.2/include
+-I/Users/yuanguo/linux-emulator/usr/local/pmdk-2.1.0/include
+-I/Users/yuanguo/linux-emulator/usr/local/spdk-22.01.2/include
+-I./src/include
+-I./src/include/daos
+-I./src/include/gurt
+-I./src/cart/utils
+-I./src/common
+-I./src/common/dav
+-D__x86_64__
+-D_GNU_SOURCE
+-DDAOS_PMEM_BUILD
