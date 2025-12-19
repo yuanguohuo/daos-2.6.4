@@ -1,7 +1,7 @@
 #!/bin/bash
 
 echo "all changes"
-git diff 3f64a5454a52f4ee8e56ec22052136836e892ca0 ':!.gitignore' ':!ccls-linux' ':!ccls-macos' ':!check-diff.sh' ':!*/SConscript' \
+git diff a3659366c8cb86bc2706d7e67b648d2f497c93c8 ':!.gitignore' ':!ccls-linux' ':!ccls-macos' ':!check-diff.sh' ':!*/SConscript' \
     | grep ^[+-]                     \
     | egrep -v '^\+[[:space:]]*\/\/' \
     | egrep -v '^\+$'                \
