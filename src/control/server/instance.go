@@ -214,6 +214,10 @@ func (ei *EngineInstance) determineRank(ctx context.Context, ready *srvpb.Notify
 		Replace:              ei.replaceRank.Load(),
 	}
 
+	//Yuanguo:
+	//  见server/server.go: createEngine() 以及 configureFirstEngine()。有两种情况：
+	//    - 非第一个MS Replica (非MS Replica或者虽是MS Replica但非第一个)：createEngine()函数中定义的joinFn;
+	//    - 第一个MS Replica (启动时默认的leader)：configureFirstEngine()函数中定义的engine.joinSystem函数
 	resp, err := ei.joinSystem(ctx, joinReq)
 	if err != nil {
 		ei.log.Errorf("join failed: %s", err)
@@ -295,6 +299,10 @@ func (ei *EngineInstance) handleReady(ctx context.Context, ready *srvpb.NotifyRe
 	// If the join was already processed because it ran on the same server,
 	// skip the rest of these steps.
 	if localJoin {
+		//Yuanguo:
+		//  MS leader 所在的服务器上的第1个 (req.Idx == 0) engine : localJoin=true，在 MS 处理Join grpc请求时
+		//  已经调了 SetupRank();
+		//  见server/mgmt_system.go: join()
 		return nil
 	}
 

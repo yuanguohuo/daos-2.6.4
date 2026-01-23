@@ -39,6 +39,15 @@ type (
 		// evaluate whether or not the error is retryable. If no test
 		// logic is defined, the assumption is that the error is retryable
 		// because the request embedded this type.
+		//Yuanguo:
+		//  canRetry: 不应该理解为 “是否要重试”；而应该理解为 “是否使用自定义重试机制onRetry”；msRequest是天然重试的，有“默认重试机制”(见lib/control/rpc.go : invokeUnaryRPC())
+		//    - 输入：error 当前遇到的错误; uint 当前重试次数 (从0开始)
+		//    - 返回：true -> 触发自定义重试机制`onRetry`;
+		//  onRetry: 自定义重试机制；
+		//    - 返回nil：重试成功。虽然实际上可以根本没有重试而直接返回nil，是request实现的自由 (当然，这也可以看作一种重试)；
+		//    - 返回errNoRetryHandler：代表自定义重试机制没有实现，fallback到“默认重试机制”；
+		//    - 返回其它错误：“尽力了但没成功”；不fallback到“默认重试机制”，直接返回失败；
+		// 见lib/control/rpc.go : invokeUnaryRPC()函数；
 		canRetry(error, uint) bool
 		// onRetry is intended to be called on every retry iteration. It can be
 		// used to limit the number of retries and/or execute some custom retry
@@ -210,6 +219,8 @@ type retryableRequest struct {
 	// retryTestFn defines a function that can test an error for retryability;
 	// if not set, the assumption is that the request is retryable because it
 	// embeds this type.
+	//Yuanguo: `retryTestFn`和`retryFn` 用于实现`retryer`接口中的`canRetry`和`onRetry`；
+	//  见`retryer`接口中的注释;
 	retryTestFn func(error, uint) bool
 	// retryFun defines a function that will run on every retry iteration.
 	retryFn func(context.Context, uint) error

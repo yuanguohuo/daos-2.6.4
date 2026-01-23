@@ -281,6 +281,13 @@ func (svc *mgmtSvc) join(ctx context.Context, req *mgmtpb.JoinReq, peerAddr *net
 
 	// If the rank is local to the MS leader, then we need to wire up at least
 	// one in order to perform a CaRT group update.
+	// Yuanguo:
+	//   - MS leader 所在的服务器上的第1个 (req.Idx == 0) engine : 直接调用它的 SetupRank();
+	//   - 其它 egine：MS Join() grpc返回时，resp.LocalJoin = false，那时，它再调用 SetupRank(); 见 server/instance.go: handleReady()
+	// 这是必须的吗？还是一个优化？上面注释为啥说 we **need to** wire up  ...
+	// Yuanguo:
+	//   - 不是必须的。我把下面的代码注释掉，系统可以正常创建、重启；
+	//   - 并且为了避免 Idx==1 的engine 先ready先SetupRank，我还测试过Leader上只有1个engine的场景；
 	if common.IsLocalAddr(peerAddr) && req.Idx == 0 {
 		resp.LocalJoin = true
 
@@ -440,6 +447,11 @@ func newFabricProvChangedEvent(o, n string) *events.RASEvent {
 }
 
 // reqGroupUpdate requests a group update.
+// Yuanguo: reqGroupUpdate 共有4种触发:
+//  1. leadership变更；see server::registerEvents() srv.sysdb.OnLeadershipGained(...)
+//  2. mgmtSvc::SystemExclude()
+//  3. 有egine 加入；see mgmtSvc::processBatchJoins()
+//  4. ms leader 收到 events.RASSwimRankDead 事件；see registerLeaderSubscriptions()
 func (svc *mgmtSvc) reqGroupUpdate(ctx context.Context, sync bool) {
 	select {
 	case <-ctx.Done():
@@ -1042,6 +1054,7 @@ func (svc *mgmtSvc) SystemStart(ctx context.Context, req *mgmtpb.SystemStartReq)
 }
 
 // SystemExclude marks the specified ranks as administratively excluded from the system.
+// Yuanguo: 管理员显示地标记某些ranks或者某些host上的ranks为AdminExcluded状态。
 func (svc *mgmtSvc) SystemExclude(ctx context.Context, req *mgmtpb.SystemExcludeReq) (*mgmtpb.SystemExcludeResp, error) {
 	if err := svc.checkLeaderRequest(wrapCheckerReq(req)); err != nil {
 		return nil, err
@@ -1259,6 +1272,16 @@ func (svc *mgmtSvc) getPoolRanksResps(ctx context.Context, sys string, poolIDs [
 }
 
 // SystemDrain marks specified ranks on all pools as being in a drain state.
+// Yuanguo:
+// ms-leader接收到SystemDrainReq (其中可能包含2种操作之一：reintegrate/drain)
+//  1. svc.refuseUnavailableRanks: 不涉及grpc/drpc，验证请求的ranks/hosts是否存在
+//  2. svc.getPoolRanksDisabled/svc.getPoolRanksEnabled -> getPoolRanks -> queryPool -> PoolQuery:
+//     通过drpc查询本地daos_engine;
+//     最终得到SystemDrain请求涉及的所有pool以及各个pool的ranks;
+//  3. getPoolRanksResps -> control.PoolReintegrate/control.PoolDrain -> 再次通过grpc发请求给ms-leader(即自己):
+//     即针对每个涉及的pool，向ms-leader发mgmtpb.PoolReintReq/mgmtpb.PoolDrainReq；
+//     复用pool的管理接口
+//     代价是再次通过grpc调用ms-leader(自己)
 func (svc *mgmtSvc) SystemDrain(ctx context.Context, pbReq *mgmtpb.SystemDrainReq) (*mgmtpb.SystemDrainResp, error) {
 	if pbReq == nil {
 		return nil, errors.Errorf("nil %T", pbReq)

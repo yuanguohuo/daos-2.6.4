@@ -24,6 +24,9 @@ type Module interface {
 
 // ModuleService is the collection of Modules used by
 // DomainSocketServer to be used to process messages.
+// Yuanguo: ModuleService 给人一种 “还有XService, YService” 的感觉，但其实
+// 它是 DomainSocketServer 的唯一的 Service;
+// 可能它的本意是: "Modulized Service" or "Multi-Module Service"
 type ModuleService struct {
 	log     logging.Logger
 	modules map[ModuleID]Module

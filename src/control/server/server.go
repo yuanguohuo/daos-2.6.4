@@ -377,9 +377,12 @@ func (srv *server) addEngines(ctx context.Context) error {
 
 	go func() {
 		srv.log.Debug("waiting for engines to start...")
+		//Yuanguo: 等待，直到管理员`dmg storage format -l host1,host2,...` 及本机上所有daos_engine的onReady被触发；
 		allStarted.Wait()
 		srv.log.Debug("engines have started")
 
+		//Yuanguo: 本机所有daos_engine都已ready；触发srv.onEnginesStarted，启动prometheus exporter
+		//  见 server_utils.go : registerTelemetryCallbacks
 		srv.cbLock.Lock()
 		onEnginesStartedCbs := srv.onEnginesStarted
 		srv.cbLock.Unlock()
@@ -399,6 +402,17 @@ func (srv *server) setupGrpc() error {
 	if err != nil {
 		return err
 	}
+	//Yuanguo:
+	//                                                     srv.grpcServer
+	//                                                             |
+	//                                                             |
+	//              +----------------------------------------------+----------------------------------------------+
+	//              |                                              |                                              |
+	//              |                                              |                                              |
+	//         srv.ctlSvc                                     srv.mgmtSvc                                     raft svc
+	//
+	//     实现 CtlSvcServer interface                 实现 MgmtSvcServer interface                     实现 RaftTransportServer interface
+	//     (proto/ctl/ctl_grpc.pb.go)                  (proto/mgmt/mgmt_grpc.pb.go)   (vendor/github.com/Jille/raft-grpc-transport/proto/transport_grpc.pb.go)
 
 	srv.grpcServer = grpc.NewServer(srvOpts...)
 	ctlpb.RegisterCtlSvcServer(srv.grpcServer, srv.ctlSvc)
@@ -432,6 +446,11 @@ func (srv *server) setupGrpc() error {
 	if err != nil {
 		return err
 	}
+	//Yuanguo:
+	// 和上面
+	//       ctlpb.RegisterCtlSvcServer(srv.grpcServer, srv.ctlSvc)
+	//       mgmtpb.RegisterMgmtSvcServer(srv.grpcServer, srv.mgmtSvc)
+	// 并列，为 srv.grpcServer 添加raft svc (从raft的角度说，是为raft添加transport server);
 	if err := srv.sysdb.ConfigureTransport(srv.grpcServer, tSec); err != nil {
 		return err
 	}
@@ -638,6 +657,20 @@ func Start(log logging.Logger, cfg *config.Server) error {
 		return err
 	}
 
+	//Yuanguo: 即使 non-MS 也订阅 follower 的事件，见
+	//    registerEvents() -> registerFollowerSubscriptions()
+	// 例如
+	//    srv.pubSub.Subscribe(events.RASTypeStateChange, srv.evtForwarder)
+	// 事件类型是 events.RASTypeStateChange
+	//    发布：一个 daos_engine 异常退出，见 instance_exec.go: createPublishInstanceExitFunc(),
+	//         daos_engine 退出的时候，会调用它返回的函数；见 server_utils.go: registerEngineEventCallbacks() --> engine.OnInstanceExit()
+	//    处理：srv.evtForwarder.OnEvent()，转发给 MS leader，即调用 grpc ClusterEvent()，把 event 发送给 MS leader
+	//          MS leader 收到 ClusterEvent of type RASTypeStateChange, 再 pushlish 到自己的 pubsub 系统，不过标记为forwarded=true
+	//          MS leader 也订阅了这个类型的事件，不过处理方式不是转发给谁，而是更新membership, sysdb, 见
+	//              registerEvents() --> srv.sysdb.OnLeadershipGained()
+	//
+	// 显然，这个功能即使 non-MS 也需要，所以也订阅；
+	// 但代码上看起来很奇怪。
 	srv.registerEvents()
 
 	sigChan := make(chan os.Signal)

@@ -445,13 +445,18 @@ func invokeUnaryRPC(parentCtx context.Context, log debugLogger, c UnaryInvoker, 
 		// and run that if so. Otherwise, let the usual retry
 		// logic below handle the error.
 		if req.canRetry(err, try) {
+			//Yuanguo: 见lib/control/request.go :  retryer interface 中的注释。
+			//  req.canRetry() 返回 true，代表使用自定义重试机制；
 			err := req.onRetry(tryCtx, try)
 			if err == nil {
+				//Yuanguo: 自定义重试成功 (重试逻辑由req自己实现，哪怕它直接返回nil)；
 				return ur, nil
 			}
 			if err != errNoRetryHandler {
+				//Yuanguo: 自定义重试机制“尽力了”，直接返回失败；
 				return nil, err
 			}
+			//Yuanguo: 自定义重试返回 errNoRetryHandler，代表“没有自定义重试机制”，fallback到“默认重试机制”。
 		}
 
 		switch e := err.(type) {
@@ -494,6 +499,7 @@ func invokeUnaryRPC(parentCtx context.Context, log debugLogger, c UnaryInvoker, 
 			if req.canRetry(err, try) {
 				// Reset the hostlist to the starting hostlist, in order
 				// to restart the search for the current MS leader.
+				//Yuanguo: 前面自定义重试返回 errNoRetryHandler，代表“没有自定义重试机制”，fallback到“默认重试机制”。
 				req.SetHostList(startHostList)
 				break
 			}

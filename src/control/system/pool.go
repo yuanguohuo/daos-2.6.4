@@ -33,6 +33,9 @@ type (
 
 	// PoolService represents a pool service created to manage metadata
 	// for a DAOS Pool.
+	//Yuanguo: Replicas 是维护 pool-metadata 的 raft 成员；
+	//  见: server/mgmt_pool.go: poolCreate() 函数中的注释；
+	//  注：这里说的raft不是MS raft，而是daos_engine中的C语言raft；
 	PoolService struct {
 		PoolUUID   uuid.UUID
 		PoolLabel  string

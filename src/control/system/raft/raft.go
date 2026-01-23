@@ -339,6 +339,82 @@ func (db *Database) initRaft() error {
 		return err
 	}
 
+	//Yuanguo: 存疑
+	//  1. 这里做了什么事？
+	//     - 调用 raft_recovery.go : GetRaftConfiguration() 函数，获取重启之前Raft成员，记为Set1。具体地:
+	//         a. 通过 ConfigureComponents() 构造一个临时 RaftComponents (database.go) 对象；它中有重启之前的logStore, stableStore, snapshotStore, ...
+	//         b. 构造一个临时 raft.NewInmemTransport transport 对象；
+	//         c. 然后调用raft库的GetConfiguration函数。此函数使用raft库，使用临时 logStore, stableStore, snapshotStore 以及 transport 构造一个临时
+	//            raft.Raft对象，但并不启动(conf.skipStartup = true)
+	//         d. 从这个临时raft.Raft对象中，获取重启之前的Raft成员；
+	//     - 现在正在重启，它的daos_server.yml配置的Raft成员(access_points)记为Set2，即replicasRemoved() 函数中的
+	//            current := common.NewStringSet(db.cfg.stringReplicas()...)
+	//     - 若Set1中的任意r不在Set2中，则触发RecoverLocalReplica()函数；见replicasRemoved()函数。
+	//     - RecoverLocalReplica() 函数调用 raft 库中的 RecoverCluster() 函数，
+	//         a. 以当前成员自己为全部成员 (见raft.RecoverCluster()的最好一个参数`genBootstrapCfg(db.replicaAddr)`)
+	//         b. 以当前成员本地的全部信息(snapshot, log)
+	//       创建一个snapshot。
+	//
+	//     可见，这是一个危险的操作，见raft.RecoverCluster()前注释。
+	//       应该用于多个服务器同时故障，导致丧失法定人数(quorum)，进而无法正常恢复和选举的极端场景。
+	//       它通过人为强制插入一个新的raft配置(Raft成员只包含自己)，使当前节点成为新集群成员，并将现有日志全部作为已提交处理。
+	//       使用前必须非常谨慎，因为它会隐式提交所有raft日志条目。
+	//       典型用法是在所有服务器关闭后，运维人员确认已经丢失部分节点数据的情况下。
+	//
+	//  2. 有什么作用？比如有3个replica [A,B,C]，其中2个[A,B]不可挽回地故障了，可以使用[C]启动Raft。
+	//     - 具体步骤：
+	//         1. 把所有服务器的daos_server.yml:access_points改成[C]
+	//         2. systemctl restart daos_server
+	//     - 不一定安全：假如[C]在之前[A,B,C]的term中就是落后的，那么以[C]重启，就丢了一些最新的数据；但这也是我们能做
+	//       的最大努力了。
+	//
+	//  3. 不必要。[A,B,C,D,E] -> [A,B,C]，可以正常恢复Raft。
+	//
+	//  4. 会导致脑裂：假设 [A,B,C,D,E] -> [A,B,C] (3个变2个配置解析就通不过，所以拿5个变3个举例)
+	//     - 触发RecoverLocalReplica()。A,B,C 都以自己为全部成员，启动单节点Raft。
+	//     - 例子。
+	//       Server-A:
+	//         DEBUG 2025/12/19 14:45:57.614604 api.go:683: restored from snapshot: id=245-1968-1766126757611 last-index=1968 last-term=245 size-in-bytes=5775                  // 从 raft.RecoverCluster() 构造的单点snapshot恢复Raft。
+	//         DEBUG 2025/12/19 14:45:57.614630 api.go:588: initial configuration: index=1 servers=[%+v [{Suffrage:Voter ID:101.67.23.170:10001 Address:101.67.23.170:10001}]]  //Raft成员只有一个节点。
+	//         DEBUG 2025/12/19 14:45:57.614659 raft.go:432: isBootstrap: true, newDB: false
+	//         DEBUG 2025/12/19 14:45:57.614678 server_utils.go:587: engine 0: storage ready
+	//         DEBUG 2025/12/19 14:45:57.614709 database.go:500: (re-)starting leadership monitoring loop
+	//         DEBUG 2025/12/19 14:45:57.614719 raft.go:157: entering follower state: follower=Node at 101.67.23.170:10001 [Follower] leader-address= leader-id=
+	//         ....
+	//         DEBUG 2025/12/19 14:45:59.654204 raft.go:239: heartbeat timeout reached, starting election: last-leader-addr= last-leader-id=
+	//         DEBUG 2025/12/19 14:45:59.654239 raft.go:282: entering candidate state: node=Node at 101.67.23.170:10001 [Candidate] term=246
+	//         DEBUG 2025/12/19 14:45:59.654813 raft.go:301: votes: needed=1                                                       //选举只需1票
+	//         DEBUG 2025/12/19 14:45:59.654844 raft.go:324: vote granted: from=101.67.23.170:10001 term=246 tally=1
+	//         DEBUG 2025/12/19 14:45:59.654869 raft.go:329: election won: tally=1                                                 //选举成功
+	//         DEBUG 2025/12/19 14:45:59.654903 raft.go:418: entering leader state: leader=Node at 101.67.23.170:10001 [Leader]    //成为leader
+	//
+	//       Server-B:
+	//         DEBUG 2025/12/19 14:45:57.483941 api.go:683: restored from snapshot: id=245-1968-1766126757480 last-index=1968 last-term=245 size-in-bytes=5775                  // 从 raft.RecoverCluster() 构造的单点snapshot恢复Raft。
+	//         DEBUG 2025/12/19 14:45:57.483975 api.go:588: initial configuration: index=1 servers=[%+v [{Suffrage:Voter ID:101.67.23.169:10001 Address:101.67.23.169:10001}]]  //Raft成员只有一个节点。
+	//         DEBUG 2025/12/19 14:45:57.484002 raft.go:432: isBootstrap: false, newDB: false
+	//         DEBUG 2025/12/19 14:45:57.484021 server_utils.go:587: engine 0: storage ready
+	//         DEBUG 2025/12/19 14:45:57.484073 raft.go:157: entering follower state: follower=Node at 101.67.23.169:10001 [Follower] leader-address= leader-id=
+	//         DEBUG 2025/12/19 14:45:57.484083 database.go:500: (re-)starting leadership monitoring loop
+	//         ......
+	//         DEBUG 2025/12/19 14:46:00.973180 raft.go:239: heartbeat timeout reached, starting election: last-leader-addr= last-leader-id=
+	//         DEBUG 2025/12/19 14:46:00.973218 raft.go:282: entering candidate state: node=Node at 101.67.23.169:10001 [Candidate] term=246
+	//         DEBUG 2025/12/19 14:46:00.973840 raft.go:301: votes: needed=1                                                       //选举只需1票
+	//         DEBUG 2025/12/19 14:46:00.973873 raft.go:324: vote granted: from=101.67.23.169:10001 term=246 tally=1
+	//         DEBUG 2025/12/19 14:46:00.973897 raft.go:329: election won: tally=1                                                 //选举成功
+	//         DEBUG 2025/12/19 14:46:00.973918 raft.go:418: entering leader state: leader=Node at 101.67.23.169:10001 [Leader]    //成为leader
+	//
+	//         ......
+	//
+	//         DEBUG 2025/12/19 14:46:03.332931 raft.go:157: entering follower state: follower=Node at 101.67.23.169:10001 [Follower] leader-address=101.67.23.170:10001 leader-id=
+	//         DEBUG 2025/12/19 14:46:03.332945 database.go:517: node 101.67.23.169:10001 lost MS leader state
+	//         enss219546408062.cn5820 INFO 2025/12/19 14:46:03 MS leader no longer running on enss219546408062.cn5820
+	//         DEBUG 2025/12/19 14:46:03.332977 database.go:500: (re-)starting leadership monitoring loop
+	//         DEBUG 2025/12/19 14:46:03.332992 mgmt_svc.go:403: stopped leaderTaskLoop
+	//
+	//     - 可见，上面有一段时间，存在两个leader。后来server-B丢失leader。
+	//       为什么丢失leader？见database.go : UpdateMember()->db.manageVoter(). Server-B 发给 Server-A 一个JoinReq (Rank join请求)，在
+	//       处理这个请求的时候，调用了 db.manageVoter(..., raftOpAddMember)；
+	//       不喜欢：data-plane 和 control-plane 紧耦合；
 	if err := db.recoverIfReplicasRemoved(GetRaftConfiguration, RecoverLocalReplica); err != nil {
 		return err
 	}

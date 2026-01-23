@@ -618,6 +618,17 @@ func configureFirstEngine(ctx context.Context, engine *EngineInstance, sysdb *ra
 		return
 	}
 
+	//Yuanguo: sysdb.Start(ctx) 到 `dmg storage format -l host1,host2,...` 完成时(onStorageReady)才被触发；见
+	//      instance_exec.go : format()
+	//
+	//  问：sysdb是control-plane，为什么要等到data-plane初始化才Start呢？
+	//  答：猜测是因为在 PMem 场景，即非 MD-on-SSD 场景，sysdb 是存储在 SCM 上的，而 SCM 要等到 data-plane 初始化
+	//      才mount。见:
+	//             CreateDatabaseConfig() --> cfgGetRaftDir()
+	//      若 daos_server.yml 中没有配置 'control_metadata'，则使用 Engines[0] 的 Scm.MountPoint;
+	//
+	//      另外，本函数configureFirstEngine() 也是在 createEngine ()中 idx == 0 才调用，即只对 Engines[0] 调用。
+
 	// Start the system db after instance 0's SCM is ready.
 	var onceStorageReady sync.Once
 	engine.OnStorageReady(func(_ context.Context) (err error) {
@@ -644,6 +655,8 @@ func configureFirstEngine(ctx context.Context, engine *EngineInstance, sysdb *ra
 	engine.joinSystem = func(ctx context.Context, req *control.SystemJoinReq) (*control.SystemJoinResp, error) {
 		if sb := engine.getSuperblock(); !sb.ValidRank {
 			engine.log.Debug("marking bootstrap instance as rank 0")
+			//Yuanguo: 对于第一个 MS Replica (也就是bootstraping MS replica) 上的第一个 daos_engine 而言，它的
+			//  Rank 是固定的，不需要MS Leader 为它分配，所以在请求中设置好；
 			req.Rank = 0
 			sb.Rank = ranklist.NewRankPtr(0)
 		}

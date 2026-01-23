@@ -37,6 +37,11 @@ const (
 	DefaultPoolNvmeRatio = 0.94
 	// MaxPoolServiceReps defines the maximum number of pool service
 	// replicas that may be configured when creating a pool.
+	// Yuanguo:
+	//    PoolSvcRedunFacMax: 维护 pool-metadata 的 raft 的最大容错数，比如是4；
+	//    MaxPoolServiceReps: raft service 的成员数，自然是 2*4+1 = 9；
+	//  注：这里说的raft不是golang实现的MS raft；是daos_engine中的C语言实现的raft;
+	//  见：server/mgmt_pool.go: poolCreate() 中我的注释；
 	MaxPoolServiceReps = 2*daos.PoolSvcRedunFacMax + 1
 )
 
@@ -388,6 +393,17 @@ func (svc *mgmtSvc) poolCreate(parent context.Context, req *mgmtpb.PoolCreateReq
 
 	// Clamp the maximum allowed svc replicas to the smaller of requested
 	// storage ranks or MaxPoolServiceReps.
+	// Yuanguo:
+	//   maxSvcReps: 维护pool-metadata的raft的最大成员数; 例如 MaxPoolServiceReps = 9
+	//     - 若 pool 的 rank 大于9，就是9；
+	//     - 若 Pool 的 rank 小于9，就是rank数；
+	//   见：MaxPoolServiceReps 的注释
+	//   注：这个数还不是真实的raft成员数，而是其max值；下面 req.GetNumsvcreps() 返回的才是真实 raft 成员数；
+	//         daos_engine 的C代码 src/mgmt/srv_drpc.c 中，会确保它是奇数：
+	//              if (numsvcreps % 2 == 0)
+	//                numsvcreps--;
+	//       daos_engine 创建 pool 时，会根据这个数选择 raft 成员rank，并在response中返回，见下面的 resp.GetSvcReps()
+	//   注：这里说的raft不是golang实现的MS raft；是daos_engine中的C语言实现的raft;
 	maxSvcReps := func(allRanks int) uint32 {
 		if allRanks > MaxPoolServiceReps {
 			return uint32(MaxPoolServiceReps)

@@ -104,6 +104,10 @@ func (c *ClientConnection) sendCall(ctx context.Context, msg *Call) error {
 		return errors.Wrap(err, "failed to marshal dRPC request")
 	}
 
+	//Yuanguo:
+	//  goroutine: caller取消的时候(ctx.Done()返回)，关闭我们自己的连接 (调用closeConn，即c.conn.Close)；
+	//             这样，下面的c.conn.Write()就尽快失败、返回；
+	//  callWrite: 防止goroutine泄露 (本函数结束之后，goroutine依然存活)
 	callWrite := make(chan struct{})
 	defer close(callWrite)
 	go func(closeConn func() error) {
@@ -128,6 +132,7 @@ func (c *ClientConnection) sendCall(ctx context.Context, msg *Call) error {
 }
 
 func (c *ClientConnection) recvResponse(ctx context.Context) (*Response, error) {
+	//Yuanguo: goroutine作用同 sendCall()
 	respRead := make(chan struct{})
 	defer close(respRead)
 	go func(closeConn func() error) {
