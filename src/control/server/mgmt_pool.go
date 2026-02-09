@@ -469,6 +469,16 @@ func (svc *mgmtSvc) poolCreate(parent context.Context, req *mgmtpb.PoolCreateReq
 		}
 	}()
 
+	//Yuanguo: is there a lock conflict here?
+	//  1. pool lock has been acquired in this function, see svc.sysdb.TakePoolLock(parent, poolUUID) above
+	//  2. here we call daos_engine, which may finish PoolCreate quickly, and upcall RAS_POOL_REPS_UPDATE, see src/engine/drpc_ras.c
+	//  3. thus, MS-Leader (current server, server.pubSub) will receive an event of type=RASTypeStateChange(1) and id=RASPoolRepsUpdate(9)
+	//  4. server.pubSub calls subscriber `srv.sysdb` to handle it, see server_utils.go: registerLeaderSubscriptions
+	//  5. srv.sysdb.OnEvent() --> db.handlePoolRepsUpdate() --> db.TakePoolLock(ctx, poolUUID), lock conflict !!!
+	//  6. pool svc replicas update fails
+	//  TODO: reproduce it
+	//  should be fine: the svc.sysdb.UpdatePoolService just below will update svc replicas anyway.
+
 	dResp, err := svc.harness.CallDrpc(ctx, drpc.MethodPoolCreate, req)
 	if err != nil {
 		svc.log.Errorf("pool create dRPC call failed: %s", err)

@@ -51,3 +51,4 @@ Management Service (MS) 与 Data Plane 的 daos_engine 深度绑定。例如：
     - 个别地方更奇怪：例如 srv.registerEvents()，即使是 "non-MS"，也订阅follower的事件: registerFollowerSubscriptions(src)
     - daos_server 和 daos_engine 之间的 drpc 失败，若它是MS leader，则把 leadership转让出去，见(server/harness.go: newOnDrpcFailureFn函数)；这其实无关 MS 的事！daos_server请求daos_engine(drpc)失败，就返回MS失败，MS再请求别的daos_server (远程grpc)
 - GroupUpdate 操作：MS Leader只能发给本地 daos_engine （其实发给任何一个daos_engine都是可以的），这就限制 MS Leader本地必须有daos_engine；丧失灵活性。
+- Ceph可以随意重启mon,mgr，daos如何做到？

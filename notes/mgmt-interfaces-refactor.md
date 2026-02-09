@@ -59,6 +59,7 @@
             2. fanout调用control.StopRanks，ctl grpc接口
     - refactor: 无需修改；这本身就是
             daos_mgmt ----grpc----> daos_server ------drpc------> daos_engine
+                        ctl.StopRanks (fanout)
 
 - SystemStart(context.Context, *SystemStartReq) (*SystemStartResp, error)
     - Start DAOS system (restart data-plane instances)
@@ -70,6 +71,7 @@
             2. fanout调用ctl.StartRanks()，ctl grpc接口
     - refactor: 无需修改，这本身就是
             daos_mgmt ----grpc----> daos_server ------drpc------> daos_engine
+                       ctl.StartRanks (fanout)
 
 - SystemExclude(context.Context, *SystemExcludeReq) (*SystemExcludeResp, error)
     - Exclude DAOS ranks
@@ -110,6 +112,7 @@
             2. fanout调用ResetFormatRanks, ctl grpc接口
     - refactor: 无需修改，这本身就是
             daos_mgmt ----grpc----> daos_server ------drpc------> daos_engine
+                        ctl.ResetFormatRanks (fanout)
 
 - SystemCleanup(context.Context, *SystemCleanupReq) (*SystemCleanupResp, error)
     - Clean up leaked resources for a given node
@@ -124,6 +127,7 @@
     - refactor: 需要修改；可以依赖PoolEvict，具体是
           第2步：对于每个pool，再次调用ms-leader的PoolEvict 类似于SystemDrain，复用pool的管理接口，代价是再次通过grpc调用ms-leader(自己)
           PoolEvict反正也需要refactor；
+          grpc接口无需修改；
 
 - SystemSetAttr(context.Context, *SystemSetAttrReq) (*DaosResp, error)
     - Set a system attribute or attributes.
@@ -132,7 +136,7 @@
     - mgmt-only
           ms-leader直接设置attr (raft-update操作)；
           和SystemSetProp的区别？attr是系统的；property是user-visible的
-    - refactor：无需修改
+    - refactor: 无需修改
 
 - SystemGetAttr(context.Context, *SystemGetAttrReq) (*SystemGetAttrResp, error)
     - Get a system attribute or attributes.
@@ -140,7 +144,7 @@
     - request-to: ms-replica
     - mgmt-only
           ms-leader直接读取attr (raft-read操作??)
-    - refactor：无需修改
+    - refactor: 无需修改
 
 - SystemSetProp(context.Context, *SystemSetPropReq) (*DaosResp, error)
     - Set a system property or properties.
@@ -149,7 +153,7 @@
     - mgmt-only
           ms-leader直接设置property (raft-update操作)；
           和SystemSetAttr的区别？attr是系统的；property是user-visible的
-    - refactor：无需修改
+    - refactor: 无需修改
 
 - SystemGetProp(context.Context, *SystemGetPropReq) (*SystemGetPropResp, error)
     - Get a system property or properties.
@@ -157,7 +161,7 @@
     - request-to: ms-replica
     - mgmt-only
           ms-leader直接读取property (raft-read操作??)
-    - refactor：无需修改
+    - refactor: 无需修改
 
 # Pool (dmg pool)
 
@@ -252,6 +256,9 @@
 
 # Container (dmg cont)
 
+都要refactor成：
+    daos_mgmt ----grpc----> daos_server ------drpc------> daos_engine
+
 - ListContainers(context.Context, *ListContReq) (*ListContResp, error)
     - List all containers in a pool
     - module: mgmt_cont.go
@@ -271,7 +278,7 @@
     - mgmt-only
           1. ms-leader 设置一个property (见前文)
           2. 然后调用SystemStart: restart all of the ranks so that they join in checker mode.
-    - refactor：无需修改；依赖SystemStart
+    - refactor: 无需修改；依赖SystemStart
 
 - SystemCheckDisable(context.Context, *CheckDisableReq) (*DaosResp, error)
     - Disable system check mode: turns off checker mode for the system.
@@ -280,7 +287,7 @@
           1. ms-leader 设置一个property (见前文)
           2. 然后调用SystemStop: Stop all of the ranks that are currently running in checker mode.
              不需要把那些rank启动？需要admin手动SystemStart?
-    - refactor：无需修改；依赖SystemStop
+    - refactor: 无需修改；依赖SystemStop
 
 - SystemCheckSetPolicy(context.Context, *CheckSetPolicyReq) (*DaosResp, error)
     - Set system check properties
@@ -345,7 +352,6 @@
           daos_mgmt ----grpc----> daos_server ------drpc------> daos_engine
                     CheckerAction           drpc.MethodCheckerAction
 
-
 # Fault-Inject 
 
 debug使用；release-build不编译该模块。见cmd/dmg/main.go
@@ -373,8 +379,10 @@ type cliOptions struct {
           3. 通过drpc调用daos_engine，根据fault-class不同，执行不同的操作：
              chkpb.CheckInconsistClass_CIC_POOL_BAD_LABEL:  drpc.MethodPoolSetProp
              chkpb.CheckInconsistClass_CIC_POOL_NONEXIST_ON_ENGINE： drpc.MethodPoolDestroy
-    - refactor: 需要修改；
+    - refactor: 需要修改 (复用PoolSetProp/PoolDestroy)；
           daos_mgmt ----grpc----> daos_server ------drpc------> daos_engine
+                       mgmtpb.PoolSetPropReq
+                       mgmtpb.PoolDestroyReq
 
 - FaultInjectMgmtPoolFault(context.Context, *chk.Fault) (*DaosResp, error)
     - module: mgmt_fi.go
