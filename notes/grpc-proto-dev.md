@@ -101,13 +101,10 @@ head src/mgmt/svc.pb-c.h
 go env -w GOPROXY='https://mirrors.aliyun.com/goproxy/,direct'
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
 go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.3.0
-```
-
-可执行文件被安装在/root/go/bin目录下，所以把它添加到PATH：
-
-```
 export PATH=/root/go/bin:$PATH
 ```
+
+可执行文件被安装在/root/go/bin目录下，所以把它添加到PATH;
 
 # 编译proto文件
 
@@ -151,6 +148,12 @@ protoc -I src/proto \
 cd src/proto
 protoc -I mgmt --c_out=../mgmt mgmt/svc.proto
 ```
+
+```
+cd src/proto/srv
+protoc -I.. -I.  --c_out=../../engine srv.proto
+```
+
 
 并且，daos-2.6.4中使用的protoc-gen-c 版本确实是1.30。验证：
 

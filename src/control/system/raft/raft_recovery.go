@@ -56,7 +56,13 @@ func GetRaftConfiguration(log logging.Logger, cfg *DatabaseConfig) (raft.Configu
 }
 
 // RecoverLocalReplica recovers the MS from the local on-disk replica state.
+// Yuanguo:
+//   - 把本地数据（snapshot+logs）打成一个snapshot，并truncate所有log entries；
+//   - configuration(成员列表)强制成"myself only"；
+//
+// 对比函数RestoreLocalReplica()：把外部的一个snapshot（可能从别的机器拷贝而来）导入到本地
 func RecoverLocalReplica(log logging.Logger, cfg *DatabaseConfig) error {
+	//Yuanguo: open本地的StableStore, LogStore, SnapshotStore
 	cmps, err := ConfigureComponents(log, cfg)
 	if err != nil {
 		return errors.Wrap(err, "failed to configure raft components")
@@ -75,12 +81,38 @@ func RecoverLocalReplica(log logging.Logger, cfg *DatabaseConfig) error {
 		return &system.ErrNotReplica{Replicas: cfg.stringReplicas()}
 	}
 
+	//Yuanguo: 创建一个空的、临时的db (fsm)；作用见下面注释。
 	db, err := NewDatabase(log, cfg)
 	if err != nil {
 		return errors.Wrap(err, "failed to create database")
 	}
 	_, transport := raft.NewInmemTransport(raft.ServerAddress(db.replicaAddr.String()))
 
+	//Yuanguo: raft.RecoverCluster()
+	//  功能：
+	//      使用本地所有已知信息，恢复db；恢复得到一个snapshot；程序应该使用这个snapshot启动；
+	//
+	//  使用场景：
+	//      1. [A,B,C]3副本，其中2个[A,B]彻底丢失：剩下的1个[C]执行本函数。最后一个参数是[C]
+	//      2. [A,B,C,D,E]5副本，其中3个[A,B,C]彻底丢失：剩下的2个[D,E]都执行本函数。
+	//         注意：最后一个参数相同都是[D,E]，不是D上[D]，E上[E]，本函数用法不对 !!!
+	//               启动之后，它俩会进行选举，last index最大的获胜（尽可能少丢数据）。
+	//
+	//  输入参数：
+	//      fsm：一个空的临时使用的fsm，用于recover clusters；RecoverCluster()之后，丢弃fsm（程序不要使用它，要使用恢复得到的snapshot启动）；
+	//      cmps.StableStore：用于判断本地是否有状态；
+	//      cmps.LogStore：本地的raft log entries;
+	//      cmps.SnapshotStore：本地的snapshots;
+	//      genBootstrapCfg(db.replicaAddr)：重置的目标成员列表；
+	//
+	//  过程：
+	//      - fsm <-- 最新snapshot；
+	//      - fsm <-- 最新snapshot的index之后的log entries；
+	//      - resultSanpshot <-- fsm
+	//      - 持久化resultSanpshot
+	//          对应configuration（成员列表）由最后一个参数指定
+	//          configuration index 是1 （模拟：初创configuration）
+	//      - truncate all log entries;
 	return raft.RecoverCluster(cmps.Config, (*fsm)(db),
 		cmps.LogStore, cmps.StableStore, cmps.SnapshotStore,
 		transport, genBootstrapCfg(db.replicaAddr))
@@ -139,12 +171,20 @@ func copySnapshot(src, dst string) error {
 }
 
 // RestoreLocalReplica restores the MS from the snapshot at the supplied path.
+// Yuanguo: 把一个snapshot导入到本地作为最新snapshot；configuration（成员列表）强制成"myself only"
+//   - 可能从别的机器拷贝而来；
+//   - 也可能是本地的历史上某个snapshot；
+//
+// 对比：RecoverLocalReplica() 把本地状态（snapshot+logs）打成一个snapshot，configuration（成员列表）强制成"myself only"
 func RestoreLocalReplica(log logging.Logger, cfg *DatabaseConfig, snapPath string) error {
 	sInfo, err := ReadSnapshotInfo(snapPath)
 	if err != nil {
 		return errors.Wrapf(err, "failed to verify snapshot at %q", snapPath)
 	}
 
+	//Yuanguo: 若source snapshot在本地 RaftDir 中（可能是想恢复到历史上某个snapshot）
+	//  把它拷贝到 tmp 目录；
+	//  这样以来后面的逻辑就一致了：都可以认为是从外部（别的服务器）拷贝而来的snapshot；
 	if strings.HasPrefix(snapPath, cfg.RaftDir) {
 		tmpDir, err := ioutil.TempDir("", "daos-raft-restore")
 		if err != nil {
@@ -159,6 +199,7 @@ func RestoreLocalReplica(log logging.Logger, cfg *DatabaseConfig, snapPath strin
 		snapPath = tmpDir
 	}
 
+	//Yuanguo: 把本地 RaftDir 清空；
 	// Nuke the existing raft directory to ensure we're restarting from a clean slate.
 	log.Infof("Removing existing raft directory %s", cfg.RaftDir)
 	if err := os.RemoveAll(cfg.RaftDir); err != nil {
@@ -168,6 +209,7 @@ func RestoreLocalReplica(log logging.Logger, cfg *DatabaseConfig, snapPath strin
 		return errors.Wrapf(err, "failed to recreate raft directory %q", cfg.RaftDir)
 	}
 
+	//Yuanguo: 在本地 RaftDir 中创建**空的** StableStore, LogStore, SnapshotStore；
 	cmps, err := ConfigureComponents(log, cfg)
 	if err != nil {
 		return errors.Wrap(err, "failed to configure raft components")
@@ -182,6 +224,7 @@ func RestoreLocalReplica(log logging.Logger, cfg *DatabaseConfig, snapPath strin
 		closeBoltDB()
 	}()
 
+	// Yuanguo：创建临时 raft (svc) 的 fsm；
 	db, err := NewDatabase(log, cfg)
 	if err != nil {
 		return errors.Wrap(err, "failed to create database")
@@ -190,6 +233,16 @@ func RestoreLocalReplica(log logging.Logger, cfg *DatabaseConfig, snapPath strin
 
 	waitLeaderReady := make(chan bool)
 	cmps.Config.NotifyCh = waitLeaderReady
+
+	// Yuanguo：创建临时 raft (svc)；然后：
+	//    - bootstrap临时raft (svc)，只有自己一个成员，所以能够选举成功；
+	//    - 等待选举成功，并且commit 一个log entry (成员变更entry，只有自己一个成员，也需要一条log)
+	//    - 临时raft (svc) 从source snapshot 恢复数据。见svc.Restore()函数的注释：
+	//          force Raft to consume an external snapshot, such as if restoring from a backup ...
+	//    - shutdown临时raft (svc)
+	//    - 此时本地 RaftDir 中是一个snapshot吗？应该不是的，所以又调用 RecoverLocalReplica，创建一个
+	//      最新的snapshot，configuration（成员列表）是"myself only"，并且truncate 所有log entries；
+
 	svc, err := raft.NewRaft(cmps.Config, (*fsm)(db),
 		cmps.LogStore, cmps.StableStore, cmps.SnapshotStore, transport)
 	if err != nil {

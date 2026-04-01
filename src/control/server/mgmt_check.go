@@ -65,6 +65,9 @@ type checkerRequest struct {
 	proto.Message
 }
 
+//Yuanguo: 当系统处于 checker mode 时，mgmtSvc 只处理来自 checker 的请求；
+//  见 checkLeaderRequest 和 checkReplicaRequest 函数；
+
 func wrapCheckerReq(req proto.Message) proto.Message {
 	if common.InterfaceIsNil(req) {
 		return nil
@@ -79,6 +82,11 @@ func (svc *mgmtSvc) unwrapCheckerReq(req proto.Message) (proto.Message, error) {
 	}
 
 	if svc.checkerIsEnabled() {
+		//Yuanguo: 当且仅当 checker enabled 并且 req 不是 checkerRequest 时，unwrap 失败! 所以：
+		//  - checker disabled 时：肯定成功
+		//  - checker enabled 且 req 是checkerRequest，也成功；
+		//checkLeaderRequest 和 checkReplicaRequest 函数，调用此函数实现：
+		//    系统处于 checker mode 时，mgmtSvc 只处理来自 checker 的请求；
 		return nil, checker.FaultCheckerEnabled
 	}
 

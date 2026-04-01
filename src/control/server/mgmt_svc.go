@@ -137,6 +137,11 @@ func (svc *mgmtSvc) checkLeaderRequest(req proto.Message) error {
 		return errors.New("nil mgmtSvc")
 	}
 
+	//Yuanguo:
+	//  - 当系统处于 checker mode：mgmtSvc 只处理来自 checker 的请求；
+	//      - 来自 checker 的请求，经过 wrapCheckerReq 的包装，这里unwrap 能过成功；
+	//      - 来自其它方的请求，这里 unwrap 失败；
+	//  - 当系统处于非 checker mode：这里 unwrap 肯定会成功，无论请求来自哪里(见unwrapCheckerReq的实现)；
 	unwrapped, err := svc.unwrapCheckerReq(req)
 	if err != nil {
 		return err
@@ -161,6 +166,11 @@ func (svc *mgmtSvc) checkReplicaRequest(req proto.Message) error {
 		return errors.New("nil mgmtSvc")
 	}
 
+	//Yuanguo:
+	//  - 当系统处于 checker mode：mgmtSvc 只处理来自 checker 的请求；
+	//      - 来自 checker 的请求，经过 wrapCheckerReq 的包装，这里unwrap 能过成功；
+	//      - 来自其它方的请求，这里 unwrap 失败；
+	//  - 当系统处于非 checker mode：这里 unwrap 肯定会成功，无论请求来自哪里(见unwrapCheckerReq的实现)；
 	unwrapped, err := svc.unwrapCheckerReq(req)
 	if err != nil {
 		return err

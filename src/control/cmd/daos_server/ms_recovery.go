@@ -188,6 +188,9 @@ they join the quorum.
 		}
 	}
 
+	// Yuanguo:
+	//   - 把本地数据（snapshot+logs）打成一个snapshot，并truncate所有log entries；
+	//   - configuration(成员列表)强制成"myself only"；
 	if err := sdb.RecoverLocalReplica(cmd.Logger, dbCfg); err != nil {
 		return err
 	}
@@ -263,6 +266,9 @@ they join the quorum.
 		}
 	}
 
+	// Yuanguo: 把一个snapshot导入到本地作为最新snapshot；configuration（成员列表）强制成"myself only"
+	//   可能是别的服务器拷贝而来；
+	//   也可能是本地一个历史snapshot；
 	if err := sdb.RestoreLocalReplica(cmd.Logger, dbCfg, cmd.Path); err != nil {
 		return err
 	}

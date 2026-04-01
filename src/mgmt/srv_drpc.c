@@ -2561,6 +2561,11 @@ ds_mgmt_drpc_check_start(Drpc__Call *drpc_req, Drpc__Response *drpc_resp)
 	if (rc < 0)
 		D_ERROR("Failed to start check: "DF_RC"\n", DP_RC(rc));
 
+	//Yuanguo: the confusing point here is that rc = 1 (DER_UNKNOWN(1): 'Unknown error code 1') indicates success!
+	//  rc = 0：成功（可能是 resume，也可能是 reset，control plane 不据此清 findings）。
+	//  rc = 1：成功，且本次检查是 从零开始（reset），control plane 应根据此清理 checker findings。
+	// see ./src/control/server/mgmt_check.go : SystemCheckStart()
+
 	resp.status = rc;
 	len = mgmt__check_start_resp__get_packed_size(&resp);
 	D_ALLOC(body, len);
