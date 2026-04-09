@@ -1637,6 +1637,13 @@ events_handler(void *arg)
 			}
 
 			timer_arg.eta_events   = events;
+			//Yuanguo: events->pse_time 是最后一个event入队的时间，见queue_event()；
+			//    - 生产端：queue_event() ，把events->pse_time更新为当前时间；
+			//    - 消费端：即这里，eta_deadline = events->pse_time + events->pse_timeout;
+			// 若持续有event入队，events->pse_time 持续被更新，time_left 一直大于0；所以，这里一直等待，无法处理event?
+			// 是的，这其实是一个去抖（debounce）策略:
+			//      在「安静」满 pse_timeout 之后，一次性处理 pse_pending 里合并后的事件集；
+			//      避免短时间大量 rank 抖动时反复 handle_event() -> pool_svc_exclude_ranks() -> pool_svc_update_map()
 			timer_arg.eta_deadline = events->pse_time + events->pse_timeout;
 
 			time_left = timer_arg.eta_deadline - daos_gettime_coarse();
@@ -2257,6 +2264,33 @@ static int pool_svc_schedule_reconf(struct pool_svc *svc, struct pool_map *map,
 				    uint32_t map_version_for, bool sync_remove);
 static void pool_svc_rfcheck_ult(void *arg);
 
+//Yuanguo:
+//  - pool_svc_step_up_cb 一定在 xs_id=0 的 xstream （SYS xstream）上；见 ds_rsvc_start() 内的 assert；
+//  - ds_rsvc_start() -> start() -> rdb_start() -> rdb_raft_start()
+//  - rdb_raft_start()：在当前 xstream 上创建如下ULT: 所以，这些 ULT 都在 xs_id=0 (SYS xstream) 上:
+//      - rdb_recvd
+//      - rdb_timerd
+//      - rdb_callbackd
+//      - rdb_compactd
+//      - maybe more ...
+//   - 若当前 rank 从 Pool Service Follower 升为 Leader，则触发 rdb_callbackd() ->  rdb_raft_process_event()
+//      case RDB_RAFT_STEP_UP:
+//         - 调用 db->d_cbs->dc_step_up，即rsvc_step_up_cb()
+//         - rsvc_step_up_cb() 调用 rsvc_class(svc->s_class)->sc_step_up，可能指向 mgmt_svc_step_up_cb(空函数) 或 pool_svc_step_up_cb;
+//         - pool_svc_step_up_cb(): 即本函数
+//
+//   - 本函数pool_svc_step_up_cb(): 调用 init_events;
+//   - init_events()
+//         - 调用 crt_register_event_cb(ds_pool_crt_event_cb, svc) 注册 crt event 的回调函数 (例如 SWIM 发现 rank down 时触发)；
+//         - 在当前 xstream (xs_id=0, SYS xstream) 上创建 ULT events_handler，处理 pool 的事件；
+//
+//   举例：服务器停机，rank down 时：
+//         - Pool 事件生产者 crt_swim.c : crt_swim_notify_rank_state()，应该在 xs_id=1 的 SWIM xstream 上（待确认），它触发 crt event 回调函数
+//           ds_pool_crt_event_cb() -> queue_event()
+//         - Pool 事件消费者：即上面提到的 ULT events_handler，运行在 SYS xstream（xs_id=0）上。
+//           events_handler() -> handle_event() -> pool_svc_exclude_ranks() -> pool_svc_update_map() -> ds_rebuild_schedule() assert xs_id 为 0；
+//
+//   参考：crt_swim.c : crt_swim_notify_rank_state() 内的注释；
 static int
 pool_svc_step_up_cb(struct ds_rsvc *rsvc)
 {
@@ -6963,6 +6997,16 @@ pool_map_crit_prompt(struct pool_svc *svc, struct pool_map *map)
  *				\a tgts is nonempty; if specified, must be
  *				initialized to empty and freed by the caller)
  */
+//Yuanguo: 当前daos_engine是 Pool Service Leader；本函数：
+//  - 主要：在 RDB 事务里读出当前 pool map、在内存里改好、再写回并提交，从而更新持久化的 pool map （直到rdb_tx_commit）
+//  - 除此之外，rdb_tx_commit 成功之后，同函数还会继续做例如：
+//      - ds_pool_tgt_map_update: 自己内存里的 pool 缓存, placement map, cart group 成员 等更新。
+//        见 src/pool/srv_target.c: update_pool_group() 注释；
+//      - ds_rsvc_request_map_dist：请求异步分发新版 pool map；
+//      - resume_event_handling：当前 event 处理已经完成，唤醒 events_handler，继续处理其它event；
+//      - pool_svc_schedule_reconf: 在 pool map 变化后，Pool Service（RDB）成员可能发生变化。本函数调整 RBD 成员（若必要），
+//        并在成员变化时通知 Management Service。
+//      - pool_svc_update_map_metrics: 更新 disabled_targets, draining_targets, total_targets, degraded_ranks 等 metrics；
 static int
 pool_svc_update_map_internal(struct pool_svc *svc, unsigned int opc, bool exclude_rank,
 			     d_rank_list_t *extend_rank_list, uint32_t extend_domains_nr,
@@ -7375,9 +7419,34 @@ pool_svc_update_map(struct pool_svc *svc, crt_opcode_t opc, bool exclude_rank,
 		D_GOTO(out, rc);
 	}
 
+	//Yuanguo:
+	//  上面 pool_svc_update_map_internal 已经成功改完 pool map （例如 exclude 会把 target 标成 DOWN，drain 会标成 DRAIN）
+	//  正常路径下，若开启了自愈相关属性且不是 NO_DATA_SYNC，后面会 ds_rebuild_schedule，通过 rebuild -> MAP_FINISH_REBUILD
+	//  把仍处于 DOWN/DRAIN 的副本在数据迁完后标成 DOWNOUT。
+
 	if (svc->ps_pool->sp_reint_mode == DAOS_REINT_MODE_NO_DATA_SYNC) {
+		//Yuanguo: NO_DATA_SYNC 模式下，故意不调度 rebuild （“self healing is disabled” 指的是：不会用 rebuild 去完成自愈）
 		D_DEBUG(DB_MD, "self healing is disabled for no_data_sync reintegration mode.\n");
 		if (opc == POOL_EXCLUDE || opc == POOL_DRAIN) {
+			//Yuanguo:
+			//  - 若操作是 POOL_EXCLUDE 或 POOL_DRAIN，仅靠前面 pool_svc_update_map_internal 一次 map 更新，target 会停在 DOWN/DRAIN，
+			//    而没有 rebuild 就不会走 MAP_FINISH_REBUILD，也就没人把它们推进到 DOWNOUT。
+			//  - 所以这里对这两种操作额外调用 ds_pool_tgt_exclude_out，用 MAP_EXCLUDE_OUT 把已是 DOWN/DRAIN 的 target 直接标成 DOWNOUT，
+			//    相当于在「无 rebuild」前提下手工完成本来应由 rebuild 收尾做的那一步 map 状态推进。
+			//    见 ds_pool_tgt_exclude_out() ->
+			//       pool_update_map_internal(..., pool_opc_2map_opc(POOL_EXCLUDE_OUT), ...) ->
+			//       pool_svc_update_map_internal() ->
+			//       s_pool_map_tgts_update() ->
+			//       update_one_tgt()
+			//
+			//               case MAP_EXCLUDE_OUT:
+			//               	switch (target->ta_comp.co_status) {
+			//                ......
+			//               	case PO_COMP_ST_DOWN:
+			//               	case PO_COMP_ST_DRAIN:
+			//               		update_tgt_down_drain_to_downout(pool_uuid, map, target, print_changes,
+			//               						 version);
+			//
 			rc = ds_pool_tgt_exclude_out(svc->ps_pool->sp_uuid, &target_list);
 			if (rc)
 				D_INFO("mark failed target %d of "DF_UUID " as DOWNOUT: "DF_RC"\n",
@@ -7387,6 +7456,9 @@ pool_svc_update_map(struct pool_svc *svc, crt_opcode_t opc, bool exclude_rank,
 		D_GOTO(out, rc);
 	}
 
+	//Yuanguo:
+	//  delay = -1 (uint64_t) 才真的表示 "delay";
+	//  delay = 2或者5，即2秒或者5秒后执行，不是设计self_heal=delay_rebuild的意图。
 	if ((entry->dpe_val & DAOS_SELF_HEAL_DELAY_REBUILD) && exclude_rank)
 		delay = -1;
 	else if (daos_fail_check(DAOS_REBUILD_DELAY))
@@ -7576,6 +7648,10 @@ out:
 	pool_target_addr_list_free(&inval_list_out);
 }
 
+//Yuanguo: dmg命令行可能触发这些函数。见 src/pool/rpc.h
+//   dmg pool exclude
+//   dmg pool drain
+//   dmg pool reinit
 void
 ds_pool_update_handler_v6(crt_rpc_t *rpc)
 {
@@ -7624,6 +7700,7 @@ pool_svc_exclude_ranks(struct pool_svc *svc, struct pool_svc_event_set *event_se
 	list.pta_number = n;
 	list.pta_addrs  = addrs;
 
+	//Yuanguo: 来源标记为 MUS_SWIM，便于区分是 成员故障（自动exclude）触发的 map 更新。
 	rc = pool_svc_update_map(svc, pool_opc_2map_opc(POOL_EXCLUDE), true /* exclude_rank */,
 				 NULL, NULL, 0, &list, &inval_list_out, &map_version,
 				 NULL /* hint */, MUS_SWIM, false);

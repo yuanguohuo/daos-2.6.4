@@ -735,6 +735,8 @@ self_only(d_rank_list_t *replicas)
 		replicas->rl_ranks[0] == dss_self_rank());
 }
 
+//Yuanguo: start 一定在 xs_id=0 的 xstream （SYS xstream）上；
+//  见 ds_rsvc_start() 内的 assert；
 static int
 start(enum ds_rsvc_class_id class, d_iov_t *id, uuid_t db_uuid, uint64_t term,
       enum ds_rsvc_start_mode mode, size_t size, uint32_t vos_df_version, d_rank_list_t *replicas,

@@ -598,6 +598,9 @@ err:
  * \param[in]	storage	database storage
  * \param[out]	dbp	database
  */
+//Yuanguo:
+//  - rdb_start 一定在 xs_id=0 的 xstream （SYS xstream）上；见 ds_rsvc_start() 内的 assert；
+//  - 本函数的调用路径：ds_rsvc_start() -> start() -> rdb_start()
 int
 rdb_start(struct rdb_storage *storage, struct rdb **dbp)
 {

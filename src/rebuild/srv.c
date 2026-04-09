@@ -1793,6 +1793,12 @@ pool_is_rebuilding(uuid_t pool_uuid)
 }
 
 #define REBUILD_MAX_INFLIGHT	10
+
+//Yuanguo: rebuild_ults 是本 daos_engine 上的 "rebuild-scheduler-ULT"，它只做三件事的循环：
+//    - 从 rebuild_gst.rg_queue_list 里挑可执行的任务；
+//    - 为每个任务 dss_ult_create(rebuild_task_ult, task, ...) 起 工作 ULT；
+//    - 把任务移到 rg_running_list，并用 rg_inflight 限制并发。
+// 本ULT 以及 rebuild 工作 ULT 都运行在 SYS xstream (xs_id=0) 上；详见 srv_pool.c : pool_svc_step_up_cb() 前的注释；
 static void
 rebuild_ults(void *arg)
 {
@@ -1810,6 +1816,11 @@ rebuild_ults(void *arg)
 			break;
 		}
 
+		//Yuanguo: 这里 sleep 5 秒，有2种可能，对应 if 的两个条件
+		//  - rebuild_gst.rg_queue_list 空：rg_running_list肯定不空（否则外层循环就退出了），所以 sleep 5 秒，等待running task完成；
+		//    之后continue到外层循环退出。
+		//  - 并发running的task多于 REBUILD_MAX_INFLIGHT：sleep 5 秒，也是等待running task完成；
+		//    之后再起新的task；
 		if (d_list_empty(&rebuild_gst.rg_queue_list) ||
 		    rebuild_gst.rg_inflight >= REBUILD_MAX_INFLIGHT) {
 			D_DEBUG(DB_REBUILD, "in-flight rebuild %u\n",
@@ -1824,6 +1835,10 @@ rebuild_ults(void *arg)
 			 * wait to start the next operation until the current
 			 * one completes
 			 */
+			//Yuanguo:  同一 pool 串行。
+			//  - 该池在 rg_running_list 里已有任务，本池排在后面的任务全部跳过（内层 while 把 task 一直挪到 下一个不同 dst_pool_uuid 的节点）。
+			//    这样，同一池不会同时跑两个 rebuild_task_ult。
+			//  - delayed rebuild task：同样处理；
 			if (pool_is_rebuilding(task->dst_pool_uuid) ||
 			    task->dst_schedule_time == (uint64_t)-1) {
 				struct rebuild_task *head_task = task;
@@ -1840,6 +1855,7 @@ rebuild_ults(void *arg)
 
 			task_tmp = d_list_entry(task->dst_list.next, struct rebuild_task,
 						dst_list);
+			//Yuanguo: 启动 rebuild 工作 ULT；即真正启动。
 			rc = dss_ult_create(rebuild_task_ult, task,
 					    DSS_XS_SELF, 0, DSS_DEEP_STACK_SZ, NULL);
 			if (rc == 0) {
@@ -1859,6 +1875,9 @@ rebuild_ults(void *arg)
 		}
 		dss_sleep(0);
 	}
+
+	//Yuanguo:  本 daos_engine 上的 "rebuild-scheduler-ULT" 退出。若以后再有 rebuild task，ds_rebuild_schedule() 会重建 "rebuild-scheduler-ULT"。
+	// 若有 delayed task （dst_schedule_time == -1），则不会运行至此；正常情况下（非abort），必须两个链表都为空，才能到此。
 
 	/* If there are still rebuild task in queue and running list, then
 	 * it is forced abort, let's delete the queue_list task, but leave
@@ -2012,6 +2031,8 @@ rebuild_print_list_update(const uuid_t uuid, const uint32_t map_ver,
  * Add rebuild task to the rebuild list and another ULT will rebuild the
  * pool.
  */
+//Yuanguo:
+// - 本函数运行在 SYS xstream (xs_id=0) 上；详见 srv_pool.c : pool_svc_step_up_cb() 前的注释；
 int
 ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver,
 		    daos_epoch_t reclaim_eph, uint32_t layout_version,
@@ -2038,6 +2059,10 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver,
 		return 0;
 	}
 
+	//Yuanguo: 尝试合并到已有task（考虑顺序）
+	//  返回1: merged
+	//  返回0: cannot be merged
+	//  返回其它: error
 	if (tgts != NULL && tgts->pti_number > 0 &&
 	    rebuild_op != RB_OP_RECLAIM && rebuild_op != RB_OP_FAIL_RECLAIM) {
 		/* Check if the pool already in the queue list */
@@ -2045,6 +2070,10 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver,
 		if (rc)
 			return rc == 1 ? 0 : rc;
 	}
+
+	//Yuanguo: 没有合并，创建new_task;
+	//  dst_schedule_time = -1 (uint64_t) 表示 delayed task，即无限期推迟，
+	//  直到有 非 delay 的同池任务把它「带跑」或时间被合并逻辑改写；
 
 	/* No existing task was found - allocate a new one and use it */
 	D_ALLOC_PTR(new_task);
@@ -2078,6 +2107,9 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver,
 	/* Insert the task into the queue by order to make sure the rebuild
 	 * task with smaller version are being executed first.
 	 */
+	//Yuanguo: rebuild_gst.rg_queue_list 里的 task 按 dst_map_ver 升序排列（更小的 map_ver 任务更靠前）
+	//  同pool：    更小 dst_map_ver 的任务更靠前（先执行）。
+	//  同 map_ver：RECLAIM / FAIL_RECLAIM 插到同版本任务的最前（先于其它 op）。
 	inserted_pos = &rebuild_gst.rg_queue_list;
 	d_list_for_each_entry(task, &rebuild_gst.rg_queue_list, dst_list) {
 		if (uuid_compare(task->dst_pool_uuid,
@@ -2098,11 +2130,16 @@ ds_rebuild_schedule(struct ds_pool *pool, uint32_t map_ver,
 		inserted_pos = &task->dst_list;
 		break;
 	}
+
+	//Yuanguo: 添加到 rebuild_gst.rg_queue_list
 	d_list_add_tail(&new_task->dst_list, inserted_pos);
 
 	/* Print out the current queue to the debug log */
 	rebuild_debug_print_queue();
 
+	//Yuanguo: 如果本 daos_engine 上没有 "rebuild-scheduler-ULT" (rebuild_ults)，则创建；
+	//  rebuild-scheduler-ULT (rebuild_ults) 又可能创建多个 sub ULT；
+	//  每个 sub ULT 执行一个 pool 的 rebuild task （同一pool的rebuild tasks不能并行）
 	if (!rebuild_gst.rg_rebuild_running) {
 		rc = ABT_cond_create(&rebuild_gst.rg_stop_cond);
 		if (rc != ABT_SUCCESS)

@@ -849,6 +849,13 @@ out_unlock:
 	D_MUTEX_UNLOCK(&warmup_lock);
 }
 
+//Yuanguo:
+//  - arg->pca_map_buf 指向客户端为当前 pool map 预留的一块内存；服务端通过 bulk（CRT_BULK_PUT）把当前
+//    pool map 的 pool_buf 二进制内容写进这块缓冲；
+//      - 客户端分配内存：
+//          dc_pool_connect_internal() -> map_bulk_create()
+//      - 服务端对客户端的 bulk 做 map 传输：
+//          src/pool/srv_pool.c : ds_pool_connect_handler() -> ds_pool_transfer_map_buf()
 static int
 pool_connect_cp(tse_task_t *task, void *data)
 {

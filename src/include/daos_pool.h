@@ -129,6 +129,10 @@ struct daos_rebuild_status {
 
 	/** Failure on which rank */
 	int32_t			rs_fail_rank;
+	//Yuanguo:
+	//  - rs_toberb_obj_nr扫描阶段一直增长、扫完停；
+	//  - pulling 阶段增长；
+	//  补充：全集群维度上 scan 与 pull 可能重叠
 	/** total number of objects to be rebuilt. Non-zero and increases when
 	 * rebuilding is in progress. When rs_state is DRS_COMPLETED it will
 	 * not change anymore and should be equal to rs_obj_nr. With both

@@ -1777,6 +1777,39 @@ ds_pool_tgt_disconnect_aggregator(crt_rpc_t *source, crt_rpc_t *result,
 	return 0;
 }
 
+//Yuanguo:
+//  若：
+//      - 例如整个系统包含10个rank 0,1,2,3,...,9
+//      - PoolA 占 [0,2,4,6,8]
+//      - PoolB 占 [1,3,5,7,9]
+//
+//  全员都处于UP/UPIN/DRAIN状态：
+//      - primary group：[0,1,2,3,4,5,6,7,8,9]，是系统全部成员。
+//      - PoolA的secondary group：[0,2,4,6,8]，PoolA CaRT RPC 的成员范围
+//      - PoolB的secondary group：[1,3,5,7,9]，PoolB CaRT RPC 的成员范围
+//
+//  此时，rank 8 down；
+//
+//  PoolA 的 Leader Rank：
+//      - 通过 SWIM回调，或者 pool_svc_check_node_status() 主动扫描，触发 queue_event(...,CRT_EVT_DEAD);
+//      - 消费端：events_handler() -> handle_event() -> pool_svc_exclude_ranks() -> pool_svc_update_map() -> pool_svc_update_map_internal
+//          - 把新的pool map 持久化到 rdb (c语言raft): rdb_tx_commit(tx)
+//          - ds_pool_tgt_map_update():
+//              - 调用本函数update_pool_group()：把PoolA的secondary group更新为[0,2,4,6]；PoolA CaRT RPC 成员变为 [0,2,4,6]
+//              - 调用pl_map_update()：Leader自己更新本地的placement map;
+//          - ds_rsvc_request_map_dist(): 请求异步 pool map 分发；即通过条件变量 svc->s_map_dist_cv, 唤醒 map_distd：
+//              - rsvc_class(svc->s_class)->sc_map_dist(svc, &version); sc_map_dist指向函数 pool_svc_map_dist_cb()
+//              - pool_svc_map_dist_cb():
+//                  - read_map_buf() 从 rdb (c语言raft) 读取新的pool map；
+//                  - ds_pool_iv_map_update(): 调用pool_iv_update(..., CRT_IV_SYNC_EAGER, ...), 发起一次 IV 的 update + eager sync，
+//                    既更新 IV 命名空间里的缓存/状态，又通过 sync 把内容推到各节点；
+//
+//  PoolA 的 其它 Rank （Leader自己是否会再走一遍？待确认）：
+//      - 因为 Leader 调用pool_iv_update 时sync_mode = CRT_IV_SYNC_EAGER，即 走 sync 把 map 推到各节点；
+//      - 所以其它 Rank 得到 IV 回调 .ivc_pre_sync   = pool_iv_pre_sync
+//      - pool_iv_pre_sync() 调用 ds_pool_tgt_map_update():  和 Leader 一样，
+//          - 调用本函数update_pool_group()：把PoolA的secondary group更新为[0,2,4,6]；以后 CaRT RPC 只调用它们；
+//          - 调用pl_map_update()：更新本地的placement map;
 static int
 update_pool_group(struct ds_pool *pool, struct pool_map *map)
 {
