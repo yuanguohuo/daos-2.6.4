@@ -1808,7 +1808,8 @@ ds_pool_tgt_disconnect_aggregator(crt_rpc_t *source, crt_rpc_t *result,
 //      - 因为 Leader 调用pool_iv_update 时sync_mode = CRT_IV_SYNC_EAGER，即 走 sync 把 map 推到各节点；
 //      - 所以其它 Rank 得到 IV 回调 .ivc_pre_sync   = pool_iv_pre_sync
 //      - pool_iv_pre_sync() 调用 ds_pool_tgt_map_update():  和 Leader 一样，
-//          - 调用本函数update_pool_group()：把PoolA的secondary group更新为[0,2,4,6]；以后 CaRT RPC 只调用它们；
+//      - ds_pool_tgt_map_update() 和 Leader 一样:
+//          - 调用本函数update_pool_group()：把自己内存里 PoolA 的secondary group更新为[0,2,4,6]；以后 CaRT RPC 只调用它们；
 //          - 调用pl_map_update()：更新本地的placement map;
 static int
 update_pool_group(struct ds_pool *pool, struct pool_map *map)

@@ -2469,6 +2469,7 @@ pool_svc_drain_cb(struct ds_rsvc *rsvc)
 {
 }
 
+//Yuanguo: 从 RDB 读 pool map buf (struct pool_buf)，并下发 IV
 static int
 pool_svc_map_dist_cb(struct ds_rsvc *rsvc, uint32_t *version)
 {
@@ -7002,7 +7003,20 @@ pool_map_crit_prompt(struct pool_svc *svc, struct pool_map *map)
 //  - 除此之外，rdb_tx_commit 成功之后，同函数还会继续做例如：
 //      - ds_pool_tgt_map_update: 自己内存里的 pool 缓存, placement map, cart group 成员 等更新。
 //        见 src/pool/srv_target.c: update_pool_group() 注释；
-//      - ds_rsvc_request_map_dist：请求异步分发新版 pool map；
+//      - ds_rsvc_request_map_dist：请求异步分发新版 pool map；仅设置标志s_map_dist 并唤醒专用线程 map_distd（异步排队，不阻塞当前事务路径）。
+//
+//          Pool Service Leader 的 map_distd()（分发线程函数）：
+//              1. 被唤醒之后，触发callback函数 rsvc_class(svc->s_class)->sc_map_dist，这里指向 pool_svc_map_dist_cb
+//              2. pool_svc_map_dist_cb():
+//                  a. 从 RDB 读 pool map buf (struct pool_buf)
+//                  b. 下发 pool map buf: ds_pool_iv_map_update -> pool_iv_update(..., CRT_IV_SYNC_EAGER, ...) -> ds_iv_update(..., CRT_IV_SYNC_EAGER, ...)
+//
+//          Pool 的其它 Rank：
+//              1. 因为 Leader 调用pool_iv_update 时sync_mode = CRT_IV_SYNC_EAGER，即 走 sync 把 map 推到各节点；
+//              2.  所以其它 Rank 得到 IV 回调 .ivc_pre_sync   = pool_iv_pre_sync
+//              3. pool_iv_pre_sync() 调用 ds_pool_tgt_map_update();
+//              4. ds_pool_tgt_map_update() 和 Leader 一样: 自己内存里的 pool 缓存, placement map, cart group 成员 等更新。见 update_pool_group() 注释；
+//
 //      - resume_event_handling：当前 event 处理已经完成，唤醒 events_handler，继续处理其它event；
 //      - pool_svc_schedule_reconf: 在 pool map 变化后，Pool Service（RDB）成员可能发生变化。本函数调整 RBD 成员（若必要），
 //        并在成员变化时通知 Management Service。

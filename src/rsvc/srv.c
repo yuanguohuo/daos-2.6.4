@@ -629,6 +629,8 @@ map_distd(void *arg)
 		}
 		ABT_mutex_unlock(svc->s_mutex);
 
+		//Yuanguo: 对于 pool service, sc_map_dist = pool_svc_map_dist_cb
+		//  pool_svc_map_dist_cb: 从 RDB 读 pool map buf (struct pool_buf)，并下发 IV
 		rc = rsvc_class(svc->s_class)->sc_map_dist(svc, &version);
 		if (rc != 0) {
 			/*

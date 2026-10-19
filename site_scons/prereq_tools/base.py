@@ -399,6 +399,22 @@ def ensure_dir_exists(dirname, dry_run):
 
 
 # pylint: disable-next=function-redefined
+# Yuanguo:
+#    - daos开发人员执行：
+#        scons
+#        scons --build-deps=fetch (DAOS 2.8 才有，只下载不编译)
+#        scons --build-deps=only
+#        scons --build-deps=only DEPS=ofi,ucx
+#    - 入口都是: SConstruct : scons() 函数，其中构造 prereqs = PreReqComponent(deps_env, opts)，并调用 prereqs.run_build(opts)
+#    - PreReqComponent : run_build()
+#        1. 根据参数决定需要哪些 req, 例如 'ofi', 'hwloc', 'mercury', ..., 'fuse', 'json-c', 'capstone', 'aio', ...
+#        2. 从 site_scons/components/__init__.py 导入  define_components
+#        3. 调用 define_components(self)，self 是 PreReqComponent 类对象；
+#             在 self.__defined 中记录 req_name =>  _Component 对象； (这是通过调用 self.define() 完成的)
+#                 _Component对象：包含 req 的 retriever, 编译命令, 对其它 req 的依赖 等等；
+#             注意:
+#                 define_components(self) 里面记录了哪些库，是硬编码的，和第 1 步无关；
+#                 对 libunwind 这种只有 libs/headers/package、没有 retriever、也没有 commands 的条目，逻辑是“只认系统里已经装好的”，装不齐就会按“缺包”处理并抛错。
 class PreReqComponent():
     """A class for defining and managing external components required by a project.
 
@@ -541,10 +557,14 @@ class PreReqComponent():
             reqs.extend(server_reqs)
         if self.client_requested():
             reqs.extend(client_reqs)
+        #Yuanguo: 定义 DEPS 变量，list类型，可选合法值是 reqs，默认 all
         opts.Add(ListVariable('DEPS', "Dependencies to build by default", 'all', reqs))
+        #Yuanguo: 把用户的命令行参数中的 DEPS=dep1,dep2 (若有) 按上面定义的 DEPS 变量解析；然后写入 __env; 未提供则写入默认值（all）
         opts.Update(self.__env)
         if GetOption('build_deps') == 'only':
             # Optionally, limit the deps we build in this pass
+            # Yuanguo: 在 build_deps=only 的情况下：若用户命令行参数有 DEPS=dep1,dep2，则以其为准。
+            #   也就是说，只build依赖的场景下，可以指定build哪些依赖；
             reqs = self.__env.get('DEPS')
 
         try:
